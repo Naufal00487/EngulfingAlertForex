@@ -1,9 +1,9 @@
 use engulfing::commands::parse_targets;
 use engulfing::config::*;
-use engulfing::data::{Biquote, Fetcher};
+use engulfing::data::{BarSource, Biquote, Fetcher};
 use engulfing::history::{closed_candles, print_candles, print_levels, print_signals, Ctx};
 use engulfing::logger;
-use engulfing::model::now_epoch;
+use engulfing::model::{now_epoch, Bar};
 use engulfing::seasonality::Seasonality;
 use engulfing::snr;
 use engulfing::store::Store;
@@ -18,6 +18,7 @@ Pemakaian: check-history [PAIR...] [opsi]
   --range 5d|7d|60d berapa hari ke belakang sinyal ditampilkan (default 7d)
   --candles N       tampilkan N candle 4H terakhir untuk dicocokkan dengan chart
   --snr             tampilkan resistance dan support yang berlaku sekarang
+  --offline         jangan ambil data baru, pakai cache saja (berguna kalau biquote lagi tidak bisa dihubungi)
   -v, --verbose     tampilkan juga engulfing yang tidak terkonfirmasi SNR beserta alasannya
   -h, --help        bantuan ini";
 
@@ -27,6 +28,7 @@ struct Args {
     candles: Option<usize>,
     snr: bool,
     verbose: bool,
+    offline: bool,
 }
 
 fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
@@ -36,6 +38,7 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
         candles: None,
         snr: false,
         verbose: false,
+        offline: false,
     };
     let mut it = argv.iter();
     while let Some(arg) = it.next() {
@@ -46,6 +49,7 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
         match flag {
             "-h" | "--help" => return Ok(None),
             "-v" | "--verbose" => a.verbose = true,
+            "--offline" => a.offline = true,
             "--snr" => a.snr = true,
             "--range" => {
                 let v = inline
@@ -65,6 +69,14 @@ fn parse_args(argv: &[String]) -> Result<Option<Args>, String> {
         }
     }
     Ok(Some(a))
+}
+
+struct Offline;
+
+impl BarSource for Offline {
+    fn request(&self, _pair: &str, _limit: usize) -> Result<Vec<Bar>, String> {
+        Err("mode offline".into())
+    }
 }
 
 fn main() {
@@ -101,7 +113,11 @@ fn run() -> i32 {
         targets
     };
 
-    let fetcher = Fetcher::new(Box::new(Biquote::new()));
+    let fetcher = if args.offline {
+        Fetcher::new(Box::new(Offline))
+    } else {
+        Fetcher::new(Box::new(Biquote::new()))
+    };
     let store = Store::new(settings.cache_file.clone());
     let seasonality = Seasonality::from_file(settings.seasonality_file.clone());
     let ctx = Ctx {
@@ -203,5 +219,6 @@ mod tests {
         assert!(p(&["--candles", "abc"]).is_err());
         assert!(p(&["--nope"]).is_err());
         assert!(p(&["-h"]).unwrap().is_none());
+        assert!(p(&["--offline", "eurusd"]).unwrap().unwrap().offline);
     }
 }
