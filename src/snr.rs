@@ -386,6 +386,18 @@ pub fn evaluate_touch(pair: &str, candles: &[Candle]) -> Result<Setup, String> {
             continue;
         }
         let ratio = inside_ratio(cur, kind, lvl.price);
+        let was_broken = candles[lvl.index + 1..i]
+            .iter()
+            .any(|c| outside(kind, c.close, lvl.price, eps));
+        if was_broken && ratio + 1e-9 < MIN_INSIDE_RATIO {
+            notes.push(format!(
+                "{name} {:.*} bekas fake out, body {:.0}% di sisi range (minimal 50%)",
+                dec,
+                lvl.price,
+                ratio * 100.0
+            ));
+            continue;
+        }
         passed.push(((cur.close - lvl.price).abs(), kind, lvl, ratio));
     }
     if passed.is_empty() {
@@ -689,8 +701,6 @@ mod tests {
 
     #[test]
     fn trend_close_far_inside_snr_is_flagged() {
-        // resistance 1.16229, bearish signal close 43 pips di bawah garis: sell stop di garis - 15 pips
-        // (1.16079) ada DI ATAS close 1.15800, jadi order tidak valid dan harus ditandai
         let s = evaluate(PAIR, &reversal_candles(), Direction::Bearish, Method::Trend).unwrap();
         assert_eq!(s.order_name, "SELL STOP");
         assert!(close(s.entry, 1.16079));
@@ -700,7 +710,6 @@ mod tests {
     // ---- metode TREND: SNR tersentuh = alert ----
 
     fn touch_pair_of_levels() -> Vec<Candle> {
-        // support 1.1250 dari candle bearish 0, lalu candle datar di atasnya
         vec![
             bear(0, 1.1250),
             doji(1, 1.1300),
@@ -713,7 +722,7 @@ mod tests {
     #[test]
     fn trend_touch_bearish_through_support_sells_stop_below_close() {
         let mut c = touch_pair_of_levels();
-        c.push(candle(5, 1.1262, 1.1270, 1.1230, 1.1236)); // bearish, low menembus support, close di luar
+        c.push(candle(5, 1.1262, 1.1270, 1.1230, 1.1236)); 
         let s = evaluate_touch(PAIR, &c).unwrap();
         assert_eq!(
             (s.direction, s.kind, s.method),
@@ -721,36 +730,36 @@ mod tests {
         );
         assert!(s.touch_only && s.close_outside && s.order_valid);
         assert_eq!(s.order_name, "SELL STOP");
-        assert!(close(s.entry, 1.1221)); // close 1.1236 - 15 pips
+        assert!(close(s.entry, 1.1221)); 
     }
 
     #[test]
     fn trend_touch_inside_uses_line_and_flags_wrong_side() {
         let mut c = touch_pair_of_levels();
-        c.push(candle(5, 1.1290, 1.1295, 1.1248, 1.1255)); // bearish, wick sampai support, close di dalam range
+        c.push(candle(5, 1.1290, 1.1295, 1.1248, 1.1255)); 
         let s = evaluate_touch(PAIR, &c).unwrap();
         assert_eq!(s.order_name, "SELL STOP");
-        assert!(close(s.entry, 1.1235)); // garis 1.1250 - 15 pips, di bawah close 1.1255 -> valid
+        assert!(close(s.entry, 1.1235));
         assert!(s.order_valid && !s.close_outside);
 
         let mut c = touch_pair_of_levels();
-        c.push(candle(5, 1.1252, 1.1330, 1.1248, 1.1320)); // bullish, mantul dari support, close jauh di atas
+        c.push(candle(5, 1.1252, 1.1330, 1.1248, 1.1320));
         let s = evaluate_touch(PAIR, &c).unwrap();
         assert_eq!(s.order_name, "BUY STOP");
-        assert!(close(s.entry, 1.1265)); // garis + 15 pips, di bawah close 1.1320
+        assert!(close(s.entry, 1.1265));
         assert!(!s.order_valid);
     }
 
     #[test]
     fn trend_touch_needs_real_touch_and_first_touch_only() {
         let mut c = touch_pair_of_levels();
-        c.push(candle(5, 1.1290, 1.1295, 1.1251, 1.1260)); // low 1.1251: 1 pip dari garis, tidak sampai
+        c.push(candle(5, 1.1290, 1.1295, 1.1251, 1.1260)); 
         let e = evaluate_touch(PAIR, &c).unwrap_err();
         assert!(e.contains("tidak menyentuh support"), "{e}");
 
         let mut c = touch_pair_of_levels();
         c.push(candle(5, 1.1290, 1.1295, 1.1248, 1.1255));
-        c.push(candle(6, 1.1256, 1.1260, 1.1249, 1.1252)); // masih menempel di garis yang sama
+        c.push(candle(6, 1.1256, 1.1260, 1.1249, 1.1252));
         let e = evaluate_touch(PAIR, &c).unwrap_err();
         assert!(e.contains("sudah tersentuh candle sebelumnya"), "{e}");
     }
@@ -769,7 +778,6 @@ mod tests {
 
     #[test]
     fn trend_touch_ignores_broken_level() {
-        // support 1.1250 sudah ditembus close di 1.1200 selama lebih dari sehari -> tidak berlaku lagi
         let mut c = vec![bear(0, 1.1250)];
         for i in 1..=8 {
             c.push(doji(i, 1.1200));
@@ -778,5 +786,30 @@ mod tests {
         assert!(evaluate_touch(PAIR, &c)
             .unwrap_err()
             .contains("tidak ada support yang berlaku"));
+    }
+
+    #[test]
+    fn trend_touch_after_fake_out_needs_half_the_body_on_range_side() {
+        let base = || {
+            vec![
+                bull(0, 1.1250),
+                doji(1, 1.1200),
+                doji(2, 1.1200),
+                doji(3, 1.1200),
+                doji(4, 1.1200),
+                candle(5, 1.1245, 1.1275, 1.1240, 1.1270),
+                candle(6, 1.1270, 1.1280, 1.1268, 1.1275),
+            ]
+        };
+        let mut c = base();
+        c.push(candle(7, 1.1290, 1.1292, 1.1235, 1.1245));
+        let e = evaluate_touch(PAIR, &c).unwrap_err();
+        assert!(e.contains("bekas fake out") && e.contains("11%"), "{e}");
+        // body 47 pips, 35 pips di bawah garis (74%): lolos
+        let mut c = base();
+        c.push(candle(7, 1.1262, 1.1264, 1.1210, 1.1215));
+        let s = evaluate_touch(PAIR, &c).unwrap();
+        assert_eq!((s.direction, s.kind), (Direction::Bearish, Kind::Resistance));
+        assert!(s.inside_pct > 70.0);
     }
 }
