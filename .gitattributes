@@ -1,2 +1,2 @@
-*.rs linguist-language=Rust
-*.py linguist-documentation
+*.rs linguist-detectable=true
+*.py linguist-detectable=false
