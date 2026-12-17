@@ -154,6 +154,17 @@ fn snr_properties_hold_on_random_series() {
                     );
                     let f = idx_of(sub, s.level_time);
                     assert!(f + 3 <= i);
+                    let broke = sub[f + 1..i].iter().any(|c| match s.kind {
+                        Kind::Resistance => c.close > s.level,
+                        Kind::Support => c.close < s.level,
+                    });
+                    if broke {
+                        assert!(
+                            s.inside_pct + 1e-6 >= 50.0,
+                            "{pair}@{i}: bekas fake out tapi body {:.0}%",
+                            s.inside_pct
+                        );
+                    }
                     assert!(
                         !broken_before(sub, s.kind, s.level, f, i),
                         "{pair}@{i}: level sudah ketembus"
