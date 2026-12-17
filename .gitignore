@@ -1,0 +1,5 @@
+target/
+.env
+bot_state.json
+candles_cache.json
+*.log
